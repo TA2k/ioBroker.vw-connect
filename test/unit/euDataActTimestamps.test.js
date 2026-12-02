@@ -114,6 +114,7 @@ describe("EU Data Act source timestamps", () => {
         writes.push({ id, state });
       },
     };
+    adapter.setStateChangedAsync = adapter.setStateAsync;
     const importer = createEuDataActImporter(adapter);
     const publish = (Data, base = "TESTVIN.statuseudata", options = {}) => {
       const { _timestamps, ...values } = normalizeDataset({ Data });
@@ -131,7 +132,7 @@ describe("EU Data Act source timestamps", () => {
       states: valueStates,
       descriptions: { charging_state: "Charging status" },
     });
-    assert.deepEqual(states[`${base}.charging_state`], { val: "charging", ack: true, ts: sourceTimestamp });
+    assert.deepEqual(states[`${base}.charging_state`], { val: "charging", ack: true, ts: sourceTimestamp, q: 0 });
     assert.equal(objects[`${base}.charging_state`].common.name, "Charging status");
     assert.equal(objects[`${base}.charging_state`].common.type, "string");
     assert.ok(!objects[`${base}.charging_state`].common.write);
@@ -141,6 +142,8 @@ describe("EU Data Act source timestamps", () => {
     assert.ok(states[`${base}._dataset_created_on`].ts > sourceTimestamp);
     assert.equal(states[`${base}._dataset_created_on`].val, "2026-11-19T14:42:00Z");
     assert.ok(states[`${base}._meta.points`].ts > sourceTimestamp);
+    assert.equal(states[`${base}._dataset_created_on`].q, undefined);
+    assert.equal(states[`${base}._meta.points`].q, undefined);
   });
 
   it("keeps an old ts on repeated imports and advances ts for a new measurement with the same value", async () => {
@@ -151,7 +154,7 @@ describe("EU Data Act source timestamps", () => {
     assert.deepEqual(writes.filter((write) => write.id === id).map((write) => write.state.ts), [sourceTimestamp, sourceTimestamp]);
     const nextSourceTime = "2026-11-18T10:00:00Z";
     await publish([reading("state_of_charge", "82", nextSourceTime)]);
-    assert.deepEqual(states[id], { val: 82, ack: true, ts: Date.parse(nextSourceTime) });
+    assert.deepEqual(states[id], { val: 82, ack: true, ts: Date.parse(nextSourceTime), q: 0 });
     assert.equal(Object.keys(states[id]).includes("lc"), false);
   });
 
@@ -163,6 +166,7 @@ describe("EU Data Act source timestamps", () => {
       await publish([{ ...reading("state_of_charge", "85"), timestampUtc }]);
       assert.equal(states[id].val, 85);
       assert.ok(states[id].ts > 0, "unknown source time must not be written as ts=0");
+      assert.equal(states[id].q, 0x01, "publication time must not imply a fresh measurement");
     }
     await publish([
       reading("cruising_range_primary_engine", "100"),
@@ -170,16 +174,41 @@ describe("EU Data Act source timestamps", () => {
     ]);
     assert.equal(states["TESTVIN.statuseudata.cruising_range_combined"].val, 300);
     assert.ok(states["TESTVIN.statuseudata.cruising_range_combined"].ts > 0);
+    assert.equal(states["TESTVIN.statuseudata.cruising_range_combined"].q, 0x01);
     await publish([reading("state_of_charge", "82")]);
-    assert.deepEqual(states[id], { val: 82, ack: true, ts: sourceTimestamp });
+    assert.deepEqual(states[id], { val: 82, ack: true, ts: sourceTimestamp, q: 0 });
   });
+
+  for (const setStateChanged of [false, true]) {
+    it(`marks unknown age and clears the warning for an unchanged value (setStateChanged=${setStateChanged})`, async () => {
+      const { states, writes, publish } = fixture();
+      const base = "TESTVIN.statuseudata";
+      const id = `${base}.state_of_charge`;
+      const options = { setStateChanged };
+      await publish([reading("state_of_charge", "82")], base, options);
+      const before = Date.now();
+      await publish([{ ...reading("state_of_charge", "82"), timestampUtc: null }], base, options);
+      const unknown = states[id];
+      assert.equal(unknown.val, 82);
+      assert.equal(unknown.ack, true);
+      assert.equal(unknown.q, 0x01);
+      assert.ok(unknown.ts >= before && unknown.ts <= Date.now());
+
+      // An old but known measurement is good quality again, not a new reading.
+      await publish([reading("state_of_charge", "82")], base, options);
+      assert.deepEqual(states[id], { val: 82, ack: true, ts: sourceTimestamp, q: 0 });
+      assert.deepEqual(writes.filter((write) => write.id === id).map((write) => write.state.q), [0, 0x01, 0]);
+      assert.equal(writes.filter((write) => write.id === id).length, 3,
+        "no intermediate write may publish unknown-age data with good quality");
+    });
+  }
 
   it("retains the complete previous state when the next dataset only contains sentinels", async () => {
     const { states, writes, publish } = fixture();
     const id = "TESTVIN.statuseudata.state_of_charge";
     await publish([reading("state_of_charge", "82")]);
     await publish([reading("state_of_charge", "65535", "2026-11-18T10:00:00Z")]);
-    assert.deepEqual(states[id], { val: 82, ack: true, ts: sourceTimestamp });
+    assert.deepEqual(states[id], { val: 82, ack: true, ts: sourceTimestamp, q: 0 });
     assert.equal(writes.filter((write) => write.id === id).length, 1);
   });
 
@@ -218,8 +247,8 @@ describe("EU Data Act source timestamps", () => {
     await ordinaryImporter.parse("OTHER.status", { state_of_charge: 95 });
     releaseFirst();
     await first;
-    assert.deepEqual(states["FIRST.statuseudata.state_of_charge"], { val: 82, ack: true, ts: sourceTimestamp });
-    assert.deepEqual(states["SECOND.statuseudata.state_of_charge"], { val: 90, ack: true, ts: Date.parse(otherTime) });
+    assert.deepEqual(states["FIRST.statuseudata.state_of_charge"], { val: 82, ack: true, ts: sourceTimestamp, q: 0 });
+    assert.deepEqual(states["SECOND.statuseudata.state_of_charge"], { val: 90, ack: true, ts: Date.parse(otherTime), q: 0 });
     assert.equal(states["OTHER.status.state_of_charge"].val, 95);
     assert.ok(states["OTHER.status.state_of_charge"].ts > sourceTimestamp);
   });
