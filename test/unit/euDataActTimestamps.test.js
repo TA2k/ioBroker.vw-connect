@@ -35,7 +35,7 @@ describe("EU Data Act source timestamps", () => {
     assert.equal(result._timestamps.plug_state, Date.parse("2026-11-18T01:00:00.000Z"));
   });
 
-  for (const invalid of [undefined, null, "", "invalid-date", 1794955572000]) {
+  for (const invalid of [undefined, null, "", "invalid-date", 0, -1]) {
     it(`marks a ${String(invalid)} source timestamp as unknown`, () => {
       const point = { ...reading("state_of_charge", "82"), timestampUtc: invalid };
       const result = normalizeDataset({ Data: [point] });
@@ -43,6 +43,12 @@ describe("EU Data Act source timestamps", () => {
       assert.equal(result._timestamps.state_of_charge, 0);
     });
   }
+
+  it("accepts a numeric epoch-ms source timestamp", () => {
+    const point = { ...reading("state_of_charge", "82"), timestampUtc: 1794955572000 };
+    const result = normalizeDataset({ Data: [point] });
+    assert.equal(result._timestamps.state_of_charge, 1794955572000);
+  });
 
   it("uses the timestamp of the selected duplicate and monotonic reading", () => {
     const result = normalizeDataset({ Data: [
@@ -149,19 +155,21 @@ describe("EU Data Act source timestamps", () => {
     assert.equal(Object.keys(states[id]).includes("lc"), false);
   });
 
-  it("writes ts zero for unknown or reconstructed measurement times and recovers on a valid reading", async () => {
+  it("falls back to publication time for unknown or reconstructed measurement times and recovers on a valid reading", async () => {
     const { states, publish } = fixture();
     const id = "TESTVIN.statuseudata.state_of_charge";
     await publish([reading("state_of_charge", "82")]);
     for (const timestampUtc of [undefined, null, "", "invalid-date"]) {
       await publish([{ ...reading("state_of_charge", "85"), timestampUtc }]);
-      assert.deepEqual(states[id], { val: 85, ack: true, ts: 0 });
+      assert.equal(states[id].val, 85);
+      assert.ok(states[id].ts > 0, "unknown source time must not be written as ts=0");
     }
     await publish([
       reading("cruising_range_primary_engine", "100"),
       reading("cruising_range_secondary_engine", "200"),
     ]);
-    assert.deepEqual(states["TESTVIN.statuseudata.cruising_range_combined"], { val: 300, ack: true, ts: 0 });
+    assert.equal(states["TESTVIN.statuseudata.cruising_range_combined"].val, 300);
+    assert.ok(states["TESTVIN.statuseudata.cruising_range_combined"].ts > 0);
     await publish([reading("state_of_charge", "82")]);
     assert.deepEqual(states[id], { val: 82, ack: true, ts: sourceTimestamp });
   });
