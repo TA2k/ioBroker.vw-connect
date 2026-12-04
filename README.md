@@ -95,18 +95,29 @@ Object tree per VIN once the EU Data Act side is active:
 Each imported vehicle state contains its reading in `val` and its original
 `Data[].timestampUtc` in the existing `ts` property, as Unix milliseconds.
 For example, a reading of 82 % from `2026-11-17T22:46:12.000Z` is published as
-`{ val: 82, ack: true, ts: 1794955572000 }`. Value and source timestamp are
+`{ val: 82, ack: true, ts: 1794955572000, q: 0 }`. Value, timestamp and quality are
 published together in a single state update. No separate timestamp states are
 created; the `_timestamps` channel from earlier test builds is removed on import.
 
-For a valid `state.ts > 0`, `Date.now() - state.ts` gives the reading's age in
+For a vehicle reading with `state.q === 0` and `state.ts > 0`,
+`Date.now() - state.ts` gives the reading's age in
 milliseconds. Compare it with `Date.parse(_dataset_created_on)` to calculate
 the delay between the source reading and package creation. Package metadata
 and `_meta` retain their normal ioBroker publication timestamps. The controller
 continues to manage `lc`, the time of the last value change.
 
-`state.ts === 0` marks a missing or invalid source timestamp, or a value
-reconstructed from other fields. Repeated imports of the same reading retain
+Missing/invalid source timestamps and values reconstructed from other fields
+use the current publication time in `ts` and `q: 0x01` (ioBroker BAD quality).
+This avoids writing `ts: 0` (1970), which history databases can reject, while
+keeping unknown measurement times recognizable to consumers. The value remains
+readable, but its age is unknown: do not use that `ts` as evidence of freshness.
+History adapters configured to ignore bad-quality values may omit these points.
+The next reading with a valid source time clears `q` to `0` in the same write,
+including when its value is unchanged. `q: 0` means the source time is known;
+it does not mean the reading is recent. Check its age separately. Numeric
+epoch-millisecond source timestamps are accepted as well as date strings.
+
+Repeated imports of the same reading with a known source time retain
 the original measurement time, even if the value is unchanged. For duplicate
 fields, the timestamp belongs to the entry chosen by the existing selection
 rules. If a dataset has no usable reading for a field, its last known value
