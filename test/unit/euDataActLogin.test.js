@@ -153,6 +153,26 @@ describe("EU Data Act login callback completion", () => {
         res.end();
       };
       switch (url.pathname) {
+        case "/services/redirect/authentication": {
+          const brand = url.searchParams.get("brand");
+          const target = new URL(client.buildAuthorizeUrl());
+          if (["AUDI", "SKODA", "BENTLEY"].includes(brand)) {
+            target.host = "group.identity.vwgroup.io";
+            target.pathname = "/authorize";
+            target.searchParams.set("nonce", "fixture-nonce");
+            res.setHeader("Set-Cookie", "login_nonce=fixture-nonce; Path=/; Secure; HttpOnly");
+          }
+          if (fixture.modifyTarget) fixture.modifyTarget(target);
+          const landing = new URL("redirect.html", req.headers.referer);
+          landing.searchParams.set("redirect", target.href);
+          return redirect(landing.href);
+        }
+        case "/authorize":
+          return redirect("https://group.identity.vwgroup.io/u/login?state=fixture");
+        case "/u/login":
+          if (req.method === "POST") return redirect(fixture.idpLocation);
+          res.end('<form action="/u/login"><input name="state" value="fixture"></form>');
+          return;
         case "/oidc/v1/authorize":
           return redirect(`${idp}${identifierPath}`);
         case identifierPath:
@@ -263,10 +283,43 @@ describe("EU Data Act login callback completion", () => {
     assert.ok(!events.some((event) => new URL(event.url).pathname.endsWith("/user.html")));
   }
 
+  for (const brand of ["AUDI", "SKODA", "BENTLEY", "VOLKSWAGEN_PASSENGER_CARS", "VOLKSWAGEN_COMMERCIAL_VEHICLES", "SEAT", "CUPRA"]) {
+    it(`uses the portal redirect and preserves callback cookies for ${brand}`, async () => {
+      client.brand = brand;
+      await client.login();
+      const start = new URL(requests[0].url);
+      assert.equal(start.searchParams.get("brand"), brand);
+      assert.equal(start.searchParams.get("method"), "login");
+      const group = ["AUDI", "SKODA", "BENTLEY"].includes(brand);
+      const auth = new URL(requests[1].url);
+      assert.equal(auth.origin, group ? "https://group.identity.vwgroup.io" : idp);
+      assert.equal(auth.searchParams.get("nonce"), group ? "fixture-nonce" : null);
+      assert.equal(requests[1].cookie, undefined);
+      if (group) assert.match(requests.at(-1).cookie, /login_nonce=fixture-nonce/);
+    });
+  }
+
+  for (const [field, change] of [
+    ["host", url => { url.host = "example.invalid"; }],
+    ["nonce", url => url.searchParams.set("nonce", "wrong")],
+    ["missing nonce", url => url.searchParams.delete("nonce")],
+    ["redirect URI", url => url.searchParams.set("redirect_uri", "https://example.invalid/")],
+    ["duplicate state", url => url.searchParams.append("state", "other")],
+  ]) {
+    it(`rejects an invalid ${field} before requesting the sign-in form`, async () => {
+      client.brand = "SKODA";
+      fixture.modifyTarget = change;
+      await assert.rejects(client.login(), /EU Data Act/);
+      assert.equal(requests.length, 1);
+      assert.equal(client._loggedIn, false);
+    });
+  }
+
   it("completes both portal callbacks, stores the cookie, and goes directly to the API", async () => {
     await client.login();
     assert.equal(client._loggedIn, true);
     assert.deepEqual(requests.map((entry) => [entry.method, new URL(entry.url).pathname]), [
+      ["GET", "/services/redirect/authentication"],
       ["GET", "/oidc/v1/authorize"],
       ["GET", identifierPath],
       ["POST", identifierPath],
@@ -286,7 +339,7 @@ describe("EU Data Act login callback completion", () => {
     assert.deepEqual(await client.listVehicles(), []);
     assert.equal(new URL(requests.at(-1).url).pathname, apiPath);
     assert.equal(requests.at(-1).cookie, "access_token=fixture-token");
-    assert.equal(requests.length, 9);
+    assert.equal(requests.length, 10);
     assertNoUserPageRequests();
   });
 
@@ -331,6 +384,21 @@ describe("EU Data Act login callback completion", () => {
       assert.equal(client._loggedIn, false);
       assert.equal(new URL(requests.at(-1).url).pathname, "/services/callbacklogin");
       assertNoUserPageRequests();
+    });
+  }
+
+  for (const failedLogin of [true, false]) {
+    it(`stops polling after a rejected ${failedLogin ? "login" : "renewed session"}`, async () => {
+      let stops = 0;
+      client.onAuthStop = () => stops++;
+      await client.login();
+      fixture.apiFailures = 2;
+      if (failedLogin) fixture.cookies = ["access_token=; Path=/; Secure; Max-Age=0"];
+      await assert.rejects(client.listVehicles(), /access_token|HTTP 403/);
+      const count = requests.length;
+      await assert.rejects(client.listVehicles(), /paused/);
+      assert.equal(requests.length, count);
+      assert.equal(stops, 1);
     });
   }
 
