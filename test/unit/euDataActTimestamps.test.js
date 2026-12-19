@@ -252,4 +252,22 @@ describe("EU Data Act source timestamps", () => {
     assert.equal(states["OTHER.status.state_of_charge"].val, 95);
     assert.ok(states["OTHER.status.state_of_charge"].ts > sourceTimestamp);
   });
+
+  it("uses the adapter logger assigned after construction", async () => {
+    // js-controller assigns adapter.log after the adapter constructor, which
+    // is where main.js creates the importer.
+    const debug = [];
+    const adapter = {
+      async extendObjectAsync() {},
+      async delObjectAsync() {},
+      async setStateAsync() {},
+      async setStateChangedAsync() {},
+    };
+    const importer = createEuDataActImporter(adapter);
+    adapter.log = { debug: (message) => debug.push(message), warn() {}, error(message) { throw new Error(String(message)); } };
+    await importer.parse("TESTVIN.statuseudata", { soc: 55 }, {}, { forceIndex: true });
+    // A type change makes json2iob log, which needs the late logger.
+    await importer.parse("TESTVIN.statuseudata", { soc: "unknown" }, {}, { forceIndex: true });
+    assert.ok(debug.some((message) => message.includes("Type changed for TESTVIN.statuseudata.soc")));
+  });
 });
