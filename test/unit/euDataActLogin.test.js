@@ -11,11 +11,23 @@ describe("EU Data Act login diagnostics", () => {
   let baseUrl;
   let events;
   let client;
+  let limited;
+  let sleeps;
 
   beforeEach(async () => {
     events = [];
+    limited = [];
+    sleeps = [];
     server = http.createServer((req, res) => {
-      if (req.url === "/start") {
+      if (req.url === "/limited") {
+        const next = limited.shift();
+        if (next) {
+          res.writeHead(429, next.retryAfter == null ? {} : { "Retry-After": next.retryAfter });
+          res.end("Too Many Requests");
+        } else {
+          res.end(JSON.stringify({ ok: true }));
+        }
+      } else if (req.url === "/start") {
         res.writeHead(302, { Location: "/middle?code=secret", "Set-Cookie": "session=active; Path=/" });
         res.end();
       } else if (req.url.startsWith("/middle")) {
@@ -43,6 +55,9 @@ describe("EU Data Act login diagnostics", () => {
       trace: (event) => events.push(event),
       timeout: 1000,
     });
+    client._sleep = async (ms) => {
+      sleeps.push(ms);
+    };
   });
 
   afterEach(async () => {
@@ -116,6 +131,49 @@ describe("EU Data Act login diagnostics", () => {
       assert.ok(!text.includes(secret), secret);
     }
   });
+
+  it("waits out a short Retry-After once and repeats the request", async () => {
+    limited = [{ retryAfter: "2" }];
+    assert.deepEqual(await client._getJson(`${baseUrl}/limited`), { ok: true });
+    assert.deepEqual(sleeps, [2000]);
+    assert.deepEqual(events.filter((event) => event.statusCode).map((event) => event.statusCode), [429, 200]);
+  });
+
+  it("repeats a rate-limited request at most once", async () => {
+    limited = [{ retryAfter: "1" }, { retryAfter: "1" }];
+    await assert.rejects(client._getJson(`${baseUrl}/limited`), (err) => err.status === 429 && err.retryAfterMs === 1000);
+    assert.deepEqual(sleeps, [1000]);
+  });
+
+  it("hands a long or missing Retry-After to the caller without waiting", async () => {
+    limited = [{ retryAfter: "120" }];
+    await assert.rejects(client._getJson(`${baseUrl}/limited`), (err) => err.status === 429 && err.retryAfterMs === 120000);
+    limited = [{ retryAfter: null }];
+    await assert.rejects(client._getJson(`${baseUrl}/limited`), (err) => err.status === 429 && err.retryAfterMs === null);
+    assert.deepEqual(sleeps, []);
+  });
+});
+
+describe("parseRetryAfter", () => {
+  const { parseRetryAfter } = require("../../lib/euDataAct")._internal;
+  const now = Date.parse("2026-12-19T12:00:00Z");
+
+  it("reads delay seconds and HTTP dates", () => {
+    assert.equal(parseRetryAfter("5", now), 5000);
+    assert.equal(parseRetryAfter(" 30 ", now), 30000);
+    assert.equal(parseRetryAfter("Sat, 19 Dec 2026 12:00:10 GMT", now), 10000);
+  });
+
+  it("never returns less than one second", () => {
+    assert.equal(parseRetryAfter("0", now), 1000);
+    assert.equal(parseRetryAfter("Sat, 19 Dec 2026 11:00:00 GMT", now), 1000);
+  });
+
+  it("rejects absent, negative and unparseable values", () => {
+    for (const value of [undefined, null, "", "-5", "1.5", "-1.5", "+5", "soon"]) {
+      assert.equal(parseRetryAfter(value, now), null, String(value));
+    }
+  });
 });
 
 describe("EU Data Act login callback completion", () => {
@@ -145,6 +203,7 @@ describe("EU Data Act login callback completion", () => {
       apiFailures: 0,
       auth0Pages: [],
       repeatMarketing: false,
+      portalRetryAfter: null,
     };
     const form = (action) =>
       `<form action="${action}"><input name="hmac" value="fixture-hmac">` +
@@ -204,6 +263,10 @@ describe("EU Data Act login callback completion", () => {
       }
       switch (url.pathname) {
         case "/services/redirect/authentication": {
+          if (fixture.portalRetryAfter) {
+            res.writeHead(429, { "Retry-After": fixture.portalRetryAfter });
+            return res.end("Too Many Requests");
+          }
           const brand = url.searchParams.get("brand");
           const target = new URL(client.buildAuthorizeUrl());
           if (["AUDI", "SKODA", "BENTLEY"].includes(brand)) {
@@ -462,6 +525,21 @@ describe("EU Data Act login callback completion", () => {
       assert.equal(stops, 1);
     });
   }
+
+  it("keeps polling alive when the session renewal is rate limited", async () => {
+    let stops = 0;
+    client.onAuthStop = () => stops++;
+    await client.login();
+    fixture.apiFailures = 1;
+    fixture.portalRetryAfter = "120";
+    await assert.rejects(client.listVehicles(), (err) => err.status === 429 && err.retryAfterMs === 120000);
+    assert.equal(stops, 0);
+    assert.equal(client.authStopped, false);
+    // Once the portal lets logins through again, the next poll renews the session.
+    fixture.portalRetryAfter = null;
+    assert.deepEqual(await client.listVehicles(), []);
+    assert.equal(client._loggedIn, true);
+  });
 
   it("preserves the same completion boundary during automatic reauthentication", async () => {
     await client.login();

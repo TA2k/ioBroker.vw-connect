@@ -7569,6 +7569,7 @@ class VwWeconnect extends utils.Adapter {
       try {
         await this._ensureEuDataActIdentifier(vin);
       } catch (err) {
+        if (this._euDataActRateLimited(vin, err)) continue;
         this.log.warn(
           `EU Data Act: ${vin} metadata unavailable at startup: ${(err && err.message) || err}`,
         );
@@ -7595,10 +7596,10 @@ class VwWeconnect extends utils.Adapter {
       meta = await this.euDataAct.getMetadata(vin);
     } catch (err) {
       const msg = (err && err.message) || "";
-      // Re-throw genuine portal degradation (5xx) so the outer catch in
-      // getEuDataActStatus can put this VIN into the 15-min backoff and
-      // we don't hammer /metadata once a minute on an outage.
-      if (/HTTP (5\d\d)/.test(msg)) {
+      // Re-throw genuine portal degradation (5xx) and rate limiting (429) so
+      // the outer catch in getEuDataActStatus can back this VIN off instead
+      // of hitting /metadata again on the next one-minute poll.
+      if (/HTTP (5\d\d)/.test(msg) || (err && err.status === 429)) {
         throw err;
       }
       // Body "No data request found for the given vin..." is the explicit
@@ -7637,11 +7638,39 @@ class VwWeconnect extends utils.Adapter {
   }
 
   /**
+   * Back a VIN off after a portal rate limit (HTTP 429) that the lib could not
+   * wait out: for the cooldown the portal asked for, at least one poll and at
+   * most an hour. Returns true when err was a rate limit.
+   */
+  _euDataActRateLimited(vin, err) {
+    if (!err || err.status !== 429) return false;
+    const waitMs = Math.min(Math.max(err.retryAfterMs || 0, 60 * 1000), 60 * 60 * 1000);
+    this.euDataActBackoffUntil = this.euDataActBackoffUntil || {};
+    this.euDataActBackoffUntil[vin] = Date.now() + waitMs;
+    this.log.info(`EU Data Act: ${vin} portal rate limit (HTTP 429); pausing ${Math.round(waitMs / 1000)} s.`);
+    return true;
+  }
+
+  /**
    * Pull the newest content dataset for one VIN, parse it and write the
    * normalized values into `<vin>.statuseudata.*`. The raw payload is also
    * stored in `<vin>.statuseudata.rawJson` when `config.rawJson` is enabled.
+   * A poll can outlast the one-minute tick (slow portal, Retry-After waits),
+   * so only one runs per VIN; overlapping ones would race on the backoff and
+   * the last-dataset marker.
    */
   async getEuDataActStatus(vin) {
+    this.euDataActInFlight = this.euDataActInFlight || {};
+    if (this.euDataActInFlight[vin]) return;
+    this.euDataActInFlight[vin] = true;
+    try {
+      await this._pollEuDataActStatus(vin);
+    } finally {
+      delete this.euDataActInFlight[vin];
+    }
+  }
+
+  async _pollEuDataActStatus(vin) {
     if (!this.euDataAct || this.euDataAct.authStopped) return;
     // Per-VIN backoff: when the portal returns a 5xx (even after the lib's
     // single re-login retry) we suspend polling for 15 min instead of
@@ -7780,6 +7809,7 @@ class VwWeconnect extends utils.Adapter {
         delete this.euDataActNextListAt[vin];
       }
     } catch (err) {
+      if (this._euDataActRateLimited(vin, err)) return;
       const msg = (err && err.message) || "";
       // The lib already retries once on 401/403 internally; if it still fails
       // here the session is genuinely dead and a manual re-login won't help.
