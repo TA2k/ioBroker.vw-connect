@@ -1,8 +1,21 @@
 {
   "common": {
     "name": "vw-connect",
-    "version": "0.10.2",
+    "version": "0.10.3",
     "news": {
+      "0.10.3": {
+        "en": "EU Data Act: login fixed for Škoda, Audi and Bentley (new identity provider and consent pages), dataset import error fixed, HTTP 429 rate limits respected, measurement time used as state timestamp",
+        "de": "EU Data Act: Login für Škoda, Audi und Bentley repariert (neuer Identity-Provider und Zustimmungsseiten), Fehler beim Datensatz-Import behoben, HTTP-429-Ratenlimits werden eingehalten, Messzeit als State-Zeitstempel",
+        "ru": "EU Data Act: исправлен вход для Škoda, Audi и Bentley (новый провайдер идентификации и страницы согласия), исправлена ошибка импорта данных, соблюдаются лимиты HTTP 429, время измерения используется как метка времени состояния",
+        "pt": "EU Data Act: login corrigido para Škoda, Audi e Bentley (novo provedor de identidade e páginas de consentimento), erro de importação de dados corrigido, limites HTTP 429 respeitados, hora da medição usada como timestamp do estado",
+        "nl": "EU Data Act: login hersteld voor Škoda, Audi en Bentley (nieuwe identity provider en toestemmingspagina's), fout bij het importeren van datasets verholpen, HTTP 429-limieten worden gerespecteerd, meettijd als state-tijdstempel",
+        "fr": "EU Data Act : connexion corrigée pour Škoda, Audi et Bentley (nouveau fournisseur d'identité et pages de consentement), erreur d'import des jeux de données corrigée, limites HTTP 429 respectées, heure de mesure utilisée comme horodatage de l'état",
+        "it": "EU Data Act: login corretto per Škoda, Audi e Bentley (nuovo provider di identità e pagine di consenso), corretto l'errore di importazione dei dati, limiti HTTP 429 rispettati, ora di misura usata come timestamp dello stato",
+        "es": "EU Data Act: inicio de sesión corregido para Škoda, Audi y Bentley (nuevo proveedor de identidad y páginas de consentimiento), error de importación de datos corregido, se respetan los límites HTTP 429, la hora de medición se usa como marca de tiempo del estado",
+        "pl": "EU Data Act: naprawiono logowanie dla Škoda, Audi i Bentley (nowy dostawca tożsamości i strony zgód), naprawiono błąd importu danych, przestrzegane są limity HTTP 429, czas pomiaru jako znacznik czasu stanu",
+        "uk": "EU Data Act: виправлено вхід для Škoda, Audi та Bentley (новий провайдер ідентифікації та сторінки згоди), виправлено помилку імпорту даних, дотримуються ліміти HTTP 429, час вимірювання використовується як мітка часу стану",
+        "zh-cn": "EU Data Act：修复 Škoda、Audi 和 Bentley 的登录（新的身份提供方和同意页面），修复数据集导入错误，遵守 HTTP 429 速率限制，测量时间用作状态时间戳"
+      },
       "0.10.2": {
         "en": "EU Data Act: follow VW's portal move to eu-data-act.vwgroup-datahub.com; fixes the 'Login did not complete' error after the host change",
         "de": "EU Data Act: VWs Portal-Umzug auf eu-data-act.vwgroup-datahub.com nachvollzogen; behebt den 'Login did not complete'-Fehler nach dem Host-Wechsel",

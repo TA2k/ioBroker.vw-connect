@@ -191,6 +191,13 @@ You can set climatisaton temperature in
 
 ```
 ### **WORK IN PROGRESS**
+### 0.10.3 (2026-12-19)
+- EU Data Act: sign-in now starts at the portal, so the brands moved to group.identity.vwgroup.io (Audi, Škoda, Bentley) log in again; a failed session renewal pauses polling instead of resubmitting credentials (#482, thanks @robbieffm)
+- EU Data Act: the country, terms and consent pages after login are submitted with their real transaction data, and chains of marketing consents are skipped without consenting; fixes the HTTP 500 on the consent page that broke Škoda and Audi logins
+- EU Data Act: fix "Cannot read properties of undefined (reading 'error')" during the dataset import, which also made the adapter download the same dataset again on every poll
+- EU Data Act: honour HTTP 429 Retry-After: short cooldowns are waited out once, longer ones pause the vehicle; a rate limit while renewing the session no longer stops polling
+- EU Data Act: the measurement time is written to the native state timestamp; unknown times are marked with bad quality and never written as 1970 (#472, #476, #477, thanks @fuchs-1978 and @ninja-warrior)
+- Škoda: since 24 Nov 2026 Škoda refuses the classic MySkoda login for third-party clients (HTTP 403 "Access Denied"). With type MySkoda the data now comes from the EU Data Act portal
 ### 0.10.2 (2026-11-16)
 - EU Data Act: follow VW's portal move from eu-data-act.drivesomethinggreater.com to eu-data-act.vwgroup-datahub.com (old host now 301-redirects); fixes the "Login did not complete" failure that broke every login after the host change. Both hosts are accepted during the transition
 ### 0.10.1 (2026-11-04)
