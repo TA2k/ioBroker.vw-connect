@@ -7452,6 +7452,13 @@ class VwWeconnect extends utils.Adapter {
       password: this.config.password,
       brand,
       log: this.log,
+      onAuthStop: () => {
+        clearInterval(this.euDataActInterval);
+        if (!this.vwIdClassic && !this.tibberClient && ["id", "audietron", "seat", "seatcupra"].includes(this.config.type)) {
+          this.setState("info.connection", false, true);
+        }
+        this.log.warn("EU Data Act session renewal failed. Polling paused until adapter restart.");
+      },
     });
     await client.login();
     this.euDataAct = client;
@@ -7469,6 +7476,7 @@ class VwWeconnect extends utils.Adapter {
     });
 
     await this.discoverEuDataActVehicles();
+    if (client.authStopped) return;
 
     if (!this.euVinArray.length) {
       this.log.warn(
@@ -7634,7 +7642,7 @@ class VwWeconnect extends utils.Adapter {
    * stored in `<vin>.statuseudata.rawJson` when `config.rawJson` is enabled.
    */
   async getEuDataActStatus(vin) {
-    if (!this.euDataAct) return;
+    if (!this.euDataAct || this.euDataAct.authStopped) return;
     // Per-VIN backoff: when the portal returns a 5xx (even after the lib's
     // single re-login retry) we suspend polling for 15 min instead of
     // hammering the same broken endpoint every minute. Clearing the entry
