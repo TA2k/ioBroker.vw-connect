@@ -1,8 +1,21 @@
 {
   "common": {
     "name": "vw-connect",
-    "version": "0.10.3",
+    "version": "0.10.4",
     "news": {
+      "0.10.4": {
+        "en": "MySkoda: when Škoda refuses the classic login (HTTP 403), it is reported once and disabled until the next restart instead of restarting every 30 min; EU Data Act keeps delivering the data",
+        "de": "MySkoda: lehnt Škoda den klassischen Login ab (HTTP 403), wird das einmal gemeldet und der Login bis zum nächsten Neustart abgeschaltet statt alle 30 min neu zu starten; EU Data Act liefert die Daten weiter",
+        "ru": "MySkoda: если Škoda отклоняет классический вход (HTTP 403), это сообщается один раз, и вход отключается до следующего перезапуска вместо перезапуска каждые 30 минут; EU Data Act продолжает поставлять данные",
+        "pt": "MySkoda: quando a Škoda recusa o login clássico (HTTP 403), isso é informado uma vez e o login fica desativado até o próximo reinício em vez de reiniciar a cada 30 min; o EU Data Act continua fornecendo os dados",
+        "nl": "MySkoda: als Škoda de klassieke login weigert (HTTP 403), wordt dat één keer gemeld en wordt de login tot de volgende herstart uitgeschakeld in plaats van elke 30 min te herstarten; EU Data Act levert de gegevens verder",
+        "fr": "MySkoda : lorsque Škoda refuse la connexion classique (HTTP 403), c'est signalé une fois et la connexion est désactivée jusqu'au prochain redémarrage au lieu de redémarrer toutes les 30 min ; EU Data Act continue de fournir les données",
+        "it": "MySkoda: quando Škoda rifiuta il login classico (HTTP 403), viene segnalato una volta e il login viene disattivato fino al prossimo riavvio invece di riavviare ogni 30 min; EU Data Act continua a fornire i dati",
+        "es": "MySkoda: cuando Škoda rechaza el inicio de sesión clásico (HTTP 403), se informa una vez y se desactiva hasta el próximo reinicio en lugar de reiniciar cada 30 min; EU Data Act sigue proporcionando los datos",
+        "pl": "MySkoda: gdy Škoda odrzuca klasyczne logowanie (HTTP 403), jest to zgłaszane raz, a logowanie zostaje wyłączone do następnego restartu zamiast restartu co 30 min; EU Data Act nadal dostarcza dane",
+        "uk": "MySkoda: якщо Škoda відхиляє класичний вхід (HTTP 403), про це повідомляється один раз і вхід вимикається до наступного перезапуску замість перезапуску кожні 30 хв; EU Data Act і далі постачає дані",
+        "zh-cn": "MySkoda：当 Škoda 拒绝经典登录（HTTP 403）时，只报告一次并在下次重启前停用该登录，而不是每 30 分钟重启一次；EU Data Act 继续提供数据"
+      },
       "0.10.3": {
         "en": "EU Data Act: login fixed for Škoda, Audi and Bentley (new identity provider and consent pages), dataset import error fixed, HTTP 429 rate limits respected, measurement time used as state timestamp",
         "de": "EU Data Act: Login für Škoda, Audi und Bentley repariert (neuer Identity-Provider und Zustimmungsseiten), Fehler beim Datensatz-Import behoben, HTTP-429-Ratenlimits werden eingehalten, Messzeit als State-Zeitstempel",

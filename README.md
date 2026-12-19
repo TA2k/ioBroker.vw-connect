@@ -191,6 +191,9 @@ You can set climatisaton temperature in
 
 ```
 ### **WORK IN PROGRESS**
+### 0.10.4 (2026-12-19)
+- MySkoda: when Škoda refuses the classic login (HTTP 403 at the token exchange, the case for third-party clients since 24 Nov 2026), the adapter reports it once and disables the classic login until the next restart instead of restarting every 30 min. EU Data Act keeps delivering the data; if its setup failed because the portal was down, it is retried. Commands and status no longer fall back to the legacy endpoints, which would only fail and restart the adapter
+- MySkoda: the stored Public API keys are read once for all parallel requests, so a poll running next to a command no longer creates an extra key
 ### 0.10.3 (2026-12-19)
 - EU Data Act: sign-in now starts at the portal, so the brands moved to group.identity.vwgroup.io (Audi, Škoda, Bentley) log in again; a failed session renewal pauses polling instead of resubmitting credentials (#482, thanks @robbieffm)
 - EU Data Act: the country, terms and consent pages after login are submitted with their real transaction data, and chains of marketing consents are skipped without consenting; fixes the HTTP 500 on the consent page that broke Škoda and Audi logins
