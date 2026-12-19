@@ -130,21 +130,65 @@ describe("EU Data Act login callback completion", () => {
   let events;
   let logs;
   let fixture;
+  let flowPosts;
 
   beforeEach(async () => {
     requests = [];
     events = [];
     logs = [];
+    flowPosts = [];
     fixture = {
       location: `${portal}/content/euda/de/en/user.html`,
       cookies: ["access_token=fixture-token; Path=/; Secure; HttpOnly"],
       status: 302,
       idpLocation: `${portal}/login?state=fixture-state&code=fixture-code`,
       apiFailures: 0,
+      auth0Pages: [],
+      repeatMarketing: false,
     };
     const form = (action) =>
       `<form action="${action}"><input name="hmac" value="fixture-hmac">` +
       "<input name=\"_csrf\" value=\"fixture-csrf\"></form>";
+    const auth0PageUrl = (page) =>
+      `${idp}/v2/login/ui/${page.type === "marketing" ? "marketing-consent" : page.type}?relayState=fixture-relay`;
+    // Every page carries its own transaction values, like the identity server.
+    const pageId = (page) => page.type + (page.mdKey || "");
+    // Auth0 interstitials are SPAs: no form fields in the HTML, the
+    // transaction values only exist in window._IDK.Data.
+    const auth0PageHtml = (page) => {
+      const data = { page: page.type, state: `st-${pageId(page)}`, relayStateToken: `rs-${pageId(page)}` };
+      if (page.countryCode) data.countryCode = page.countryCode;
+      if (page.countryOfResidence) data.countryOfResidence = page.countryOfResidence;
+      if (page.type === "consent") data.scopes = (page.scopes || ["profile", "cars"]).map((id) => ({ id, title: id }));
+      if (page.type === "marketing") {
+        Object.assign(data, {
+          mdKey: page.mdKey,
+          mdLanguage: "en",
+          channels: [
+            { channelId: "email", channelType: "BOUND_TO_BASIC_AGREEMENT" },
+            { channelId: "sms", channelType: "NOT_USED" },
+          ],
+        });
+      }
+      return `<html><script>window._IDK = ${JSON.stringify({ Data: data })};</script></html>`;
+    };
+    const auth0Submit = (url, form, res) => {
+      flowPosts.push({ path: url.pathname + url.search, form: Object.fromEntries(form) });
+      const page = fixture.auth0Pages[0];
+      // The identity server answers 500 when the transaction fields are missing.
+      if (!page || form.get("state") !== `st-${pageId(page)}` || form.get("relayState") !== `rs-${pageId(page)}`) {
+        res.writeHead(500);
+        return res.end("Internal");
+      }
+      if (!fixture.repeatMarketing) fixture.auth0Pages.shift();
+      const next = fixture.auth0Pages[0];
+      // /skip shows the next marketing consent of a chain directly (HTTP 200).
+      if (url.pathname.endsWith("/skip") && next && next.type === "marketing") {
+        return res.end(auth0PageHtml(next));
+      }
+      res.writeHead(303, { Location: next ? auth0PageUrl(next) : fixture.idpLocation });
+      return res.end();
+    };
     server = http.createServer((req, res) => {
       const url = new URL(req.url, `https://${req.headers.host}`);
       requests.push({ method: req.method, url: url.href, cookie: req.headers.cookie });
@@ -152,6 +196,12 @@ describe("EU Data Act login callback completion", () => {
         res.writeHead(302, { Location: location });
         res.end();
       };
+      if (req.method === "POST" && url.pathname.startsWith("/v2/login/ui/")) {
+        let raw = "";
+        req.on("data", (chunk) => (raw += chunk));
+        req.on("end", () => auth0Submit(url, new URLSearchParams(raw), res));
+        return;
+      }
       switch (url.pathname) {
         case "/services/redirect/authentication": {
           const brand = url.searchParams.get("brand");
@@ -170,7 +220,9 @@ describe("EU Data Act login callback completion", () => {
         case "/authorize":
           return redirect("https://group.identity.vwgroup.io/u/login?state=fixture");
         case "/u/login":
-          if (req.method === "POST") return redirect(fixture.idpLocation);
+          if (req.method === "POST") {
+            return redirect(fixture.auth0Pages.length ? auth0PageUrl(fixture.auth0Pages[0]) : fixture.idpLocation);
+          }
           res.end('<form action="/u/login"><input name="state" value="fixture"></form>');
           return;
         case "/oidc/v1/authorize":
@@ -199,6 +251,15 @@ describe("EU Data Act login callback completion", () => {
           }
           res.end("[]");
           return;
+        case "/v2/login/ui/country":
+        case "/v2/login/ui/terms-and-conditions":
+        case "/v2/login/ui/consent":
+        case "/v2/login/ui/marketing-consent": {
+          const page = fixture.auth0Pages[0];
+          if (page.status) res.statusCode = page.status;
+          res.end(auth0PageHtml(page));
+          return;
+        }
         case "/signin-service/v1/consent/fixture":
           res.end("<div class=\"consent-screen\">Allow or deny</div>");
           return;
@@ -468,6 +529,54 @@ describe("EU Data Act login callback completion", () => {
     assert.equal(client._loggedIn, false);
     assertNoUserPageRequests();
   });
+
+  it("submits each Auth0 interstitial with the values of its own _IDK data", async () => {
+    client.brand = "SKODA";
+    fixture.auth0Pages = [
+      { type: "country", countryCode: "at" },
+      { type: "terms-and-conditions", countryOfResidence: "DE", countryCode: "at" },
+      { type: "consent", scopes: ["cars"] },
+      { type: "marketing", mdKey: "KEY-A" },
+      { type: "marketing", mdKey: "KEY-B" },
+    ];
+    await client.login();
+    assert.equal(client._loggedIn, true);
+    const skip = (key) => ({
+      path: "/v2/login/ui/marketing-consent/skip",
+      form: {
+        channelemail: "true", channelsms: "not_used",
+        state: `st-marketing${key}`, relayState: `rs-marketing${key}`, mdKey: key, mdLanguage: "en",
+      },
+    });
+    assert.deepEqual(flowPosts, [
+      { path: "/v2/login/ui/country", form: { state: "st-country", relayState: "rs-country", decision: "allow", countryOfResidence: "AT" } },
+      {
+        path: "/v2/login/ui/terms-and-conditions",
+        form: { state: "st-terms-and-conditions", relayState: "rs-terms-and-conditions", decision: "allow", countryOfResidence: "DE" },
+      },
+      { path: "/v2/login/ui/consent", form: { state: "st-consent", relayState: "rs-consent", decision: "allow", consentedScopes: "cars" } },
+      skip("KEY-A"),
+      skip("KEY-B"),
+    ]);
+    assertNoUserPageRequests();
+  });
+
+  it("reports an HTTP error on an Auth0 interstitial instead of a layout change", async () => {
+    client.brand = "SKODA";
+    fixture.auth0Pages = [{ type: "consent", status: 503 }];
+    await assert.rejects(client.login(), /HTTP 503/);
+    assert.equal(flowPosts.length, 0);
+    assert.equal(client._loggedIn, false);
+  });
+
+  it("gives up when an Auth0 marketing consent page repeats unchanged", async () => {
+    client.brand = "SKODA";
+    fixture.auth0Pages = [{ type: "marketing", mdKey: "KEY-A" }];
+    fixture.repeatMarketing = true;
+    await assert.rejects(client.login(), /Login did not complete/);
+    assert.equal(flowPosts.length, 1);
+    assert.equal(client._loggedIn, false);
+  });
 });
 
 describe("standalone EU Data Act flow", () => {
@@ -601,7 +710,7 @@ describe("marketingConsentCallback", () => {
 
 describe("Auth0 flow-state helpers", () => {
   const { _internal } = require("../../lib/euDataAct");
-  const { classifyFlowState, extractIdkData, extractConsentedScopes, buildMarketingSkipBody, loginFields } = _internal;
+  const { classifyFlowState, extractIdkData, buildFlowStateBody, buildMarketingSkipBody, loginFields } = _internal;
   const idp = "https://identity.vwgroup.io";
 
   it("classifies known Auth0 interstitial pages", () => {
@@ -625,10 +734,25 @@ describe("Auth0 flow-state helpers", () => {
     assert.equal(extractIdkData("no _IDK here"), null);
   });
 
-  it("parses mandatoryScopes array into a comma-joined string", () => {
-    assert.equal(extractConsentedScopes('mandatoryScopes: ["profile","cars"]'), "profile,cars");
-    assert.equal(extractConsentedScopes('mandatoryScopes:["a","b","c"]'), "a,b,c");
-    assert.equal(extractConsentedScopes("no scopes here"), null);
+  it("builds the allow body of country, terms and consent pages from their _IDK data", () => {
+    const base = { state: "S", relayStateToken: "R" };
+    assert.deepEqual(buildFlowStateBody("consent", { ...base, scopes: [{ id: "profile" }, { id: "cars" }] }, "de"), {
+      state: "S", relayState: "R", decision: "allow", consentedScopes: "profile,cars",
+    });
+    assert.deepEqual(buildFlowStateBody("country", { ...base, countryCode: "at" }, "de"), {
+      state: "S", relayState: "R", decision: "allow", countryOfResidence: "AT",
+    });
+    assert.deepEqual(buildFlowStateBody("terms-and-conditions", { ...base, countryOfResidence: "DE", countryCode: "at" }, "de"), {
+      state: "S", relayState: "R", decision: "allow", countryOfResidence: "DE",
+    });
+    assert.equal(buildFlowStateBody("country", base, "de").countryOfResidence, "DE");
+  });
+
+  it("refuses an interstitial body without transaction state or consent scopes", () => {
+    assert.equal(buildFlowStateBody("consent", null, "de"), null);
+    assert.equal(buildFlowStateBody("country", { relayStateToken: "R" }, "de"), null);
+    assert.equal(buildFlowStateBody("terms-and-conditions", { state: "S" }, "de"), null);
+    assert.equal(buildFlowStateBody("consent", { state: "S", relayStateToken: "R", scopes: [] }, "de"), null);
   });
 
   it("builds a marketing /skip body from channels: BOUND_TO_BASIC_AGREEMENT -> true, NOT_USED -> not_used", () => {
