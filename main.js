@@ -367,12 +367,13 @@ class VwWeconnect extends utils.Adapter {
             "log in once at https://eu-data-act.vwgroup-datahub.com/, link " +
             "your vehicle and configure a continuous 15-minute data request.",
         );
-        // Recovery for type=id: it's the only data source, so a transient
-        // failure (network blip, portal 5xx) shouldn't leave the adapter
-        // dead until a manual restart. Schedule a restart in 30 min.
-        // Credential / account errors (wrong password, account locked,
-        // not entitled) do NOT trigger restart — those don't self-heal,
-        // the user must fix the config.
+        // Kept for _handleLoginFailure: if Škoda refuses the classic login
+        // after this, EU Data Act is the only source and must be recovered.
+        this.euDataActSetupError = msg;
+        if (this.config.type === "skodae" && this.skodaClassicRefused) {
+          this._recoverEuDataActSetup("MySkoda", msg);
+          return;
+        }
         if (this.config.type === "id") {
           // If the classic device-flow BFF source is already active, EU Data
           // Act is only a secondary source: never mark the adapter
@@ -385,23 +386,7 @@ class VwWeconnect extends utils.Adapter {
             this.log.info("EU Data Act unavailable, but classic VW ID source is active — ignoring.");
             return;
           }
-          if (/login failed|password_invalid|email_invalid|account.*(locked|disabled)|not entitled/i.test(msg)) {
-            this.log.error(
-              "VW ID: EU Data Act login refused. Adapter staying down until " +
-                "credentials are corrected. Update user/password in the adapter " +
-                "settings, then restart manually.",
-            );
-            this.setState("info.connection", false, true);
-            return;
-          }
-          this.log.warn(
-            `VW ID: EU Data Act setup failed (${msg}). Will restart adapter in 30 min.`,
-          );
-          this.restartTimeout && clearTimeout(this.restartTimeout);
-          this.restartTimeout = setTimeout(() => {
-            this.log.info("Restart adapter to retry EU Data Act");
-            this.restart();
-          }, 30 * 60 * 1000);
+          this._recoverEuDataActSetup("VW ID", msg);
         }
       });
       // For non-id brands we fall through to this.login() below; for
@@ -656,26 +641,76 @@ class VwWeconnect extends utils.Adapter {
             });
         });
       })
-      .catch(() => {
-        // For type=id we treat the classic flow as best-effort: if EU Data
-        // Act came up successfully we already have data flowing under
-        // <vin>.statuseudata, so a 30-min restart loop would only kill that.
-        if (this.config.type === "id" && this.euDataAct && this.euDataAct._loggedIn) {
-          this.log.warn(
-            "Classic VW login failed, but EU Data Act portal is connected — " +
-              "continuing with EU Data Act as the only data source. Live API features " +
-              "(remote climatisation, force refresh) won't work until the classic login recovers.",
-          );
-          return;
-        }
-        this.log.error("Login Failed");
-        this.log.error("Restart Adapter in 30min");
-        setTimeout(() => {
-          this.log.error("Restart adapter");
-          this.restart();
-        }, 30 * 60 * 1000);
-      });
+      .catch(() => this._handleLoginFailure());
     this.subscribeStates("*");
+  }
+
+  /**
+   * EU Data Act setup failed while it is the only data source. A transient
+   * failure (network blip, portal 5xx) must not leave the adapter dead until a
+   * manual restart, so restart in 30 min. Credential / account errors (wrong
+   * password, account locked, not entitled) do NOT trigger a restart: they do
+   * not heal on their own and repeated logins could lock the account.
+   */
+  _recoverEuDataActSetup(label, msg) {
+    if (/login failed|password_invalid|email_invalid|account.*(locked|disabled)|not entitled/i.test(msg)) {
+      this.log.error(
+        `${label}: EU Data Act login refused. Adapter staying down until ` +
+          "credentials are corrected. Update user/password in the adapter " +
+          "settings, then restart manually.",
+      );
+      this.setState("info.connection", false, true);
+      return;
+    }
+    this.log.warn(`${label}: EU Data Act setup failed (${msg}). Will restart adapter in 30 min.`);
+    this.restartTimeout && clearTimeout(this.restartTimeout);
+    this.restartTimeout = setTimeout(() => {
+      this.log.info("Restart adapter to retry EU Data Act");
+      this.restart();
+    }, 30 * 60 * 1000);
+  }
+
+  /**
+   * The classic login failed. Normally the adapter restarts in 30 min to try
+   * again, unless that cannot help and EU Data Act covers the data.
+   */
+  _handleLoginFailure() {
+    // For type=id we treat the classic flow as best-effort: if EU Data
+    // Act came up successfully we already have data flowing under
+    // <vin>.statuseudata, so a 30-min restart loop would only kill that.
+    if (this.config.type === "id" && this.euDataAct && this.euDataAct._loggedIn) {
+      this.log.warn(
+        "Classic VW login failed, but EU Data Act portal is connected — " +
+          "continuing with EU Data Act as the only data source. Live API features " +
+          "(remote climatisation, force refresh) won't work until the classic login recovers.",
+      );
+      return;
+    }
+    // Škoda refuses the token exchange on purpose, so a restart would only
+    // repeat the refusal every 30 min. Report it once and keep EU Data Act.
+    if (this.skodaClassicRefused) {
+      this.log.warn(
+        "MySkoda: Škoda refused the classic login (HTTP 403 at the token exchange), as it does for " +
+          "third-party clients since 24 Nov 2026. Classic login disabled until the next adapter restart; " +
+          "vehicle data comes from the EU Data Act portal (brand SKODA).",
+      );
+      // No classic token refresh or re-login after this either.
+      clearInterval(this.refreshTokenInterval);
+      this.reloginTimeout && this.clearTimeout(this.reloginTimeout);
+      if (this.euDataActSetupError) this._recoverEuDataActSetup("MySkoda", this.euDataActSetupError);
+      if (this.euDataAct && this.euDataAct.authStopped && !this.tibberClient) {
+        this.setState("info.connection", false, true);
+      }
+      return;
+    }
+    this.log.error("Login Failed");
+    this.log.error("Restart Adapter in 30min");
+    setTimeout(() => {
+      // A later refusal disabled the classic login; EU Data Act keeps running.
+      if (this.skodaClassicRefused) return;
+      this.log.error("Restart adapter");
+      this.restart();
+    }, 30 * 60 * 1000);
   }
 
   /**
@@ -1748,7 +1783,8 @@ class VwWeconnect extends utils.Adapter {
       this.vinArray.forEach((vin) => {
         this.getSkodaEStatus(vin);
       });
-      if (this.pairedWallbox) {
+      // The wallbox endpoints need the classic token.
+      if (this.pairedWallbox && !this.skodaClassicRefused) {
         this.getWcData(this.config.historyLimit);
       }
     } else if (this.config.type === "audidata") {
@@ -2181,6 +2217,14 @@ class VwWeconnect extends utils.Adapter {
         followAllRedirects: false,
       },
       (err, resp, body) => {
+        if (!err && resp && resp.statusCode === 403 && this.config.type === "skodae") {
+          // Škoda refuses the MySkoda token exchange for third-party clients
+          // (since 2026-11-24). _handleLoginFailure reports it once and stops
+          // the classic login instead of printing the generic hints.
+          this.skodaClassicRefused = true;
+          reject();
+          return;
+        }
         if (err || (resp && resp.statusCode >= 400)) {
           this.log.error("Failed to get token");
           this.log.error("Please try an alternative type like Seat Cupra#2 or Etron");
@@ -2379,6 +2423,9 @@ class VwWeconnect extends utils.Adapter {
   }
 
   refreshToken(isVw, useSecondToken) {
+    // Škoda refused the classic login: there is no token to refresh, and the
+    // restart on failure would only repeat the refusal.
+    if (this.skodaClassicRefused) return Promise.reject(new Error("MySkoda classic login refused"));
     let url = "https://tokenrefreshservice.apps.emea.vwapps.io/refreshTokens";
     let rtoken = this.config.rtoken;
     if (useSecondToken) {
@@ -2457,6 +2504,10 @@ class VwWeconnect extends utils.Adapter {
           followAllRedirects: true,
         },
         (err, resp, body) => {
+          if (this.skodaClassicRefused) {
+            reject(new Error("MySkoda classic login refused"));
+            return;
+          }
           if (err || (resp && resp.statusCode >= 400)) {
             this.log.error("Failing to refresh token. ");
             this.log.error(isVw ? "VwToken" : "");
@@ -2465,6 +2516,8 @@ class VwWeconnect extends utils.Adapter {
             resp && this.log.error(resp.statusCode.toString());
             this.log.error("Restart adapter in 10min");
             setTimeout(() => {
+              // A refusal in the meantime disabled the classic login.
+              if (this.skodaClassicRefused) return;
               this.restart();
             }, 10 * 60 * 1000);
 
@@ -4921,6 +4974,8 @@ class VwWeconnect extends utils.Adapter {
       }
       // any other error: fall through to the legacy poller below
     }
+    // The legacy poller needs the classic token Škoda refuses.
+    if (this.skodaClassicRefused) return;
     return this.getSkodaEStatusLegacy(vin);
   }
 
@@ -4945,7 +5000,7 @@ class VwWeconnect extends utils.Adapter {
     if (this.skodaApiKeys[V] && this.skodaApiKeys[V].key) {
       return this.skodaApiKeys[V].key;
     }
-    if (this.skodaKeyMintTried[V] || !this.config.atoken) {
+    if (this.skodaKeyMintTried[V] || !this.config.atoken || this.skodaClassicRefused) {
       return this.config.apiKey || null;
     }
     this.skodaKeyMintTried[V] = true;
@@ -4976,8 +5031,18 @@ class VwWeconnect extends utils.Adapter {
    *
    * @returns {Promise<void>}
    */
-  async loadSkodaApiKeys() {
-    this.skodaApiKeysLoaded = true;
+  loadSkodaApiKeys() {
+    // Parallel VIN polls and a command share one read; marking the cache loaded
+    // before the read finished let a caller see it empty and mint a needless key.
+    if (!this.skodaApiKeysLoading) {
+      this.skodaApiKeysLoading = this._readSkodaApiKeys().then(() => {
+        this.skodaApiKeysLoaded = true;
+      });
+    }
+    return this.skodaApiKeysLoading;
+  }
+
+  async _readSkodaApiKeys() {
     try {
       await this.extendObjectAsync("info.skodaApiKeys", {
         type: "state",
@@ -5274,6 +5339,7 @@ class VwWeconnect extends utils.Adapter {
       // Prefer the official Public API for the commands it covers; fall back to
       // the legacy mysmob endpoints for the rest.
       const V = (vin || "").toUpperCase();
+      if (this.skodaApi && !this.skodaApiKeysLoaded) await this.loadSkodaApiKeys();
       const apiKey = (this.skodaApiKeys[V] && this.skodaApiKeys[V].key) || this.config.apiKey;
       if (apiKey && this.skodaApi) {
         const handled = await this._skodaPublicCommand(vin, apiKey, action, value);
@@ -5285,6 +5351,13 @@ class VwWeconnect extends utils.Adapter {
           }
           return;
         }
+      }
+      if (this.skodaClassicRefused) {
+        // Without a classic token the legacy endpoint answers 401 and the
+        // token refresh would restart the adapter.
+        this.log.warn(`MySkoda: ${action} is only available with the classic login.`);
+        reject();
+        return;
       }
       let body = {};
       let url = "https://mysmob.api.connect.skoda-auto.cz/api/v2/" + action + "/" + vin + "/" + value;
@@ -6061,9 +6134,11 @@ class VwWeconnect extends utils.Adapter {
         // this.connectMqtt();
       })
       .catch((error) => {
+        if (this.skodaClassicRefused) return;
         this.log.error("Failed refresh token. Relogin in 10min");
         this.reloginTimeout = this.setTimeout(() => {
-          this.login();
+          if (this.skodaClassicRefused) return;
+          this.login().catch(() => this._handleLoginFailure());
         }, 10 * 60 * 1000);
         this.log.error(error);
       });
@@ -7454,7 +7529,9 @@ class VwWeconnect extends utils.Adapter {
       log: this.log,
       onAuthStop: () => {
         clearInterval(this.euDataActInterval);
-        if (!this.vwIdClassic && !this.tibberClient && ["id", "audietron", "seat", "seatcupra"].includes(this.config.type)) {
+        const euOnly = ["id", "audietron", "seat", "seatcupra"].includes(this.config.type) ||
+          (this.config.type === "skodae" && this.skodaClassicRefused);
+        if (!this.vwIdClassic && !this.tibberClient && euOnly) {
           this.setState("info.connection", false, true);
         }
         this.log.warn("EU Data Act session renewal failed. Polling paused until adapter restart.");
