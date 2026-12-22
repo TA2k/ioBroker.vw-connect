@@ -27,7 +27,24 @@ VW hat den klassischen App-Login für **VW ID, CUPRA und SEAT** abgeschaltet. F�
 
 Für die anderen Marken (Audi, MyŠKODA, Seat Elli, ŠKODA Powerpass, Audi DataPlug, ŠKODA Alt, VW Connect Go) funktioniert der klassische Login weiterhin.
 
-## VW ID: EU Data Act portal is now the only data source (since 2026-06-01)
+## Tibber Data API
+
+Tibber works on its own or alongside the manufacturer's data source. For
+Tibber alone, leave both Connect App fields empty. No dummy password is needed.
+Link the vehicle in the Tibber app, enter the client ID and secret, then open
+the authorization link in the adapter settings. Paste the **redirect URL**
+containing `?code=...` (not the authorization link) and save. Treat the URL
+and tokens as credentials. The adapter stores a rotating refresh token and
+clears the one-time code. A normal restart does not need another code.
+
+Check `<vin>.statustibber` (or the device ID if no VIN is available).
+Tibber-only mode reads data; it does not enable manufacturer commands.
+`info.connection` is shared: it can be true because another source is online.
+Tibber contributes after a successful device read. If no device responds,
+check the account link and permissions. Temporary polling failures are retried
+at the configured interval; a rejected refresh grant requires reauthorization.
+
+## VW ID: Tibber or EU Data Act portal
 
 VW retired the classic VW-ID OAuth client (`a24fba63-...`) on **2026-06-01**. The IdP at `identity.vwgroup.io/oidc/v1/authorize` returns HTTP 403 with an Auth0 "tenant misconfiguration" error page for that client; the BFF mirror at `emea.bff.cariad.digital/auth/v1/idk/oidc/authorize` does the same. Other brand clients (Audi `cc29b87a-...`, Skoda `3ea88bf9-...`, Seat/Cupra `f85e5b69-...`, VW Passenger Cars EU-Data-Act `9b58543e-...`) are unaffected.
 
@@ -191,6 +208,7 @@ You can set climatisaton temperature in
 
 ```
 ### **WORK IN PROGRESS**
+- Allow Tibber-only startup without Connect App credentials and report connection status across active data sources (#484).
 ### 0.10.4 (2026-12-19)
 - MySkoda: when Škoda refuses the classic login (HTTP 403 at the token exchange, the case for third-party clients since 24 Nov 2026), the adapter reports it once and disables the classic login until the next restart instead of restarting every 30 min. EU Data Act keeps delivering the data; if its setup failed because the portal was down, it is retried. Commands and status no longer fall back to the legacy endpoints, which would only fail and restart the adapter
 - MySkoda: the stored Public API keys are read once for all parallel requests, so a poll running next to a command no longer creates an extra key

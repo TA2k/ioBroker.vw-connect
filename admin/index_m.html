@@ -204,6 +204,7 @@
           <span class="helper-text translate">
             Aktuell die <b>beste Datenquelle</b> für VW ID, CUPRA und SEAT (klassischer Login dort deaktiviert).
             Funktioniert für jedes Fahrzeug, das im Tibber-Account verbunden ist — unabhängig vom oben gewählten Type.
+            Für den reinen Tibber-Betrieb können Benutzername und Passwort der Connect App leer bleiben.
             <br><br>
             <b>Voraussetzungen:</b>
             <ol>
@@ -218,7 +219,7 @@
               </li>
               <li>Client ID und Client Secret hier unten einfügen.</li>
               <li>Den Adapter speichern. Im Adapter erscheint dann oben ein Authorize-Link — diesen im Browser öffnen, mit Tibber einloggen, auf der Berechtigungs-Seite alle Häkchen lassen und unten <b>"Yes, allow"</b> klicken. Nach dem Klick landest du auf einer leeren <code>http://localhost/?code=...&amp;state=...</code>-Seite (Browser zeigt Fehler — egal). Die <b>komplette URL aus der Adressleiste</b> (mit allem nach dem ?) hier ins "Tibber Authorize Callback-URL"-Feld einfügen und nochmal speichern.</li>
-              <li>Adapter tauscht den Code gegen einen Refresh-Token, der danach automatisch rotiert. Bei Loginproblem vw-connect.0.info.tibberRefreshToken löschen</li>
+              <li>Der Adapter speichert die Freigabe und leert das Feld für die einmalige Rückleitungs-URL. Nach einem Neustart ist kein neuer Code nötig. Bei abgelehnter Freigabe die Client-Daten prüfen und erneut autorisieren. URL und Token nicht weitergeben.</li>
             </ol>
           </span>
         </div>

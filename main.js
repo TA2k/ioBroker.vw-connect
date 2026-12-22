@@ -58,6 +58,8 @@ class VwWeconnect extends utils.Adapter {
     this.updateInterval = null;
     this.euDataActInterval = null;
     this.tibberInterval = null;
+    this.connectedSources = new Set();
+    this.stopping = false;
     this.fupdateInterval = null;
     this.refreshTokenTimeout = null;
 
@@ -140,15 +142,44 @@ class VwWeconnect extends utils.Adapter {
     ];
   }
 
+  // A client object exists before its first request and can survive a failed
+  // refresh. Only count confirmed sources. Independent callbacks must not
+  // overwrite another source's successful connection (or revive it on unload).
+  _setSourceConnected(source, connected) {
+    if (this.stopping) return;
+    if (connected) this.connectedSources.add(source);
+    else this.connectedSources.delete(source);
+    const online = this.connectedSources.size > 0;
+    if (online !== this.reportedConnection) {
+      this.reportedConnection = online;
+      this.setState("info.connection", online, true);
+    }
+  }
+
   /**
    * Is called when databases are connected and adapter received configuration.
    */
   async onReady() {
-    // Initialize your adapter here
-
+    this.reportedConnection = false;
     this.setState("info.connection", false, true);
-    if (!this.config.password) {
-      this.log.warn("Please enter password");
+
+    // Tibber authenticates with its own OAuth client, independently of the
+    // selected brand. Start it before checking the manufacturer credentials:
+    // a first run supplies a callback, later runs only a stored refresh token.
+    this.hasTibber = Boolean(this.config.tibberClientId?.trim() && this.config.tibberClientSecret?.trim());
+    if (this.hasTibber) {
+      this.runTibber().catch((err) => {
+        this.log.warn(`Tibber bridge not available: ${err.message || err}`);
+      });
+    } else if (this.config.tibberClientId || this.config.tibberClientSecret || this.config.tibberCode) {
+      this.log.warn("Tibber requires both a client ID and a client secret.");
+    }
+
+    // Tibber is read-only. Do not start EU Data Act, the classic login or
+    // subscribe to stale manufacturer command states in a Tibber-only setup.
+    if (!this.config.user?.trim() || !this.config.password) {
+      if (!this.hasTibber) this.log.warn("Enter your Connect App user and password or configure Tibber.");
+      else this.log.info("Using Tibber only; manufacturer login is not configured.");
       return;
     }
     this.userAgent += this.version;
@@ -359,7 +390,9 @@ class VwWeconnect extends utils.Adapter {
       seat: "SEAT",
     }[this.config.type];
     if (euDataActBrand) {
+      this.euDataActBrand = euDataActBrand;
       this.runEuDataAct(euDataActBrand).catch((err) => {
+        this._setSourceConnected("eu", false);
         const msg = (err && err.message) || String(err);
         this.log.info("EU Data Act portal not available: " + msg);
         this.log.info(
@@ -393,17 +426,6 @@ class VwWeconnect extends utils.Adapter {
       // type=id the early return after this block skips it entirely.
     }
 
-    // Tibber Data API as an additional optional source. Triggered for ANY
-    // VW-Group brand whose user has linked their car in a Tibber account
-    // and configured an OAuth2 client here. Runs parallel to the legacy /
-    // EU-Data-Act flows and writes to <vin>.statustibber.*.
-    if (this.config.tibberClientId && this.config.tibberClientSecret) {
-      this.runTibber().catch((err) => {
-        const msg = (err && err.message) || String(err);
-        this.log.warn(`Tibber bridge not available: ${msg}`);
-      });
-    }
-
     // VW ID (type=id): the classic BFF login is currently DISABLED — there is
     // no usable vehicle-scoped token source right now:
     //   - classic client a24fba63 authorize -> 403 (Auth0 tenant misconfig)
@@ -412,7 +434,7 @@ class VwWeconnect extends utils.Adapter {
     //     "client is not allowed to use the device_code grant")
     //   - VW ID web-portal client a827267f: scope openid+offline_access only,
     //     server-side token exchange, never touches the vehicle BFF
-    // EU Data Act (started above) is therefore the only working data source.
+    // EU Data Act and Tibber run independently of this disabled login.
     //
     // The device-authorization flow (lib/vwLoginFlow, ported from
     // volkswagencarnet PR #340) is preserved commented-out below and can be
@@ -421,7 +443,7 @@ class VwWeconnect extends utils.Adapter {
     if (this.config.type === "id") {
       this.log.info(
         "VW ID: classic BFF login unavailable (VW disabled the device_code grant on 2026-08-18). " +
-          "Using the EU Data Act portal as the only data source. See README -> 'EU Data Act portal'.",
+          "Using the EU Data Act portal and/or Tibber. See README.",
       );
       this.subscribeStates("*");
       return;
@@ -518,10 +540,16 @@ class VwWeconnect extends utils.Adapter {
       return;
     }
 
+    this._startClassicLogin();
+    this.subscribeStates("*");
+  }
+
+  _startClassicLogin() {
     this.login()
       .then(() => {
+        if (this.stopping) return;
         this.log.info("Login successful");
-        this.setState("info.connection", true, true);
+        this._setSourceConnected("classic", true);
         this.extendObject("refresh", {
           type: "state",
           common: {
@@ -642,29 +670,38 @@ class VwWeconnect extends utils.Adapter {
         });
       })
       .catch(() => this._handleLoginFailure());
-    this.subscribeStates("*");
   }
 
   /**
-   * EU Data Act setup failed while it is the only data source. A transient
-   * failure (network blip, portal 5xx) must not leave the adapter dead until a
-   * manual restart, so restart in 30 min. Credential / account errors (wrong
+   * Retry a transient portal setup failure after 30 minutes. Use the existing
+   * full restart only if Tibber is not serving data at that point.
+   * Credential / account errors (wrong
    * password, account locked, not entitled) do NOT trigger a restart: they do
    * not heal on their own and repeated logins could lock the account.
    */
   _recoverEuDataActSetup(label, msg) {
+    if (this.stopping) return;
+    this._setSourceConnected("eu", false);
     if (/login failed|password_invalid|email_invalid|account.*(locked|disabled)|not entitled/i.test(msg)) {
       this.log.error(
-        `${label}: EU Data Act login refused. Adapter staying down until ` +
+        `${label}: EU Data Act login refused. Portal polling paused until ` +
           "credentials are corrected. Update user/password in the adapter " +
           "settings, then restart manually.",
       );
-      this.setState("info.connection", false, true);
       return;
     }
-    this.log.warn(`${label}: EU Data Act setup failed (${msg}). Will restart adapter in 30 min.`);
+    const retry = this.hasTibber ? "retry" : "restart adapter";
+    this.log.warn(`${label}: EU Data Act setup failed (${msg}). Will ${retry} in 30 min.`);
     this.restartTimeout && clearTimeout(this.restartTimeout);
     this.restartTimeout = setTimeout(() => {
+      // Check at expiry, not when scheduling: Tibber discovery may still
+      // have been pending when the portal went down. Keep its session alive.
+      if (this.stopping) return;
+      if (this.connectedSources.has("tibber")) {
+        this.euDataActSetupError = null;
+        this.runEuDataAct(this.euDataActBrand).catch((err) => this._recoverEuDataActSetup(label, err.message || String(err)));
+        return;
+      }
       this.log.info("Restart adapter to retry EU Data Act");
       this.restart();
     }, 30 * 60 * 1000);
@@ -675,6 +712,8 @@ class VwWeconnect extends utils.Adapter {
    * again, unless that cannot help and EU Data Act covers the data.
    */
   _handleLoginFailure() {
+    if (this.stopping) return;
+    this._setSourceConnected("classic", false);
     // For type=id we treat the classic flow as best-effort: if EU Data
     // Act came up successfully we already have data flowing under
     // <vin>.statuseudata, so a 30-min restart loop would only kill that.
@@ -698,16 +737,18 @@ class VwWeconnect extends utils.Adapter {
       clearInterval(this.refreshTokenInterval);
       this.reloginTimeout && this.clearTimeout(this.reloginTimeout);
       if (this.euDataActSetupError) this._recoverEuDataActSetup("MySkoda", this.euDataActSetupError);
-      if (this.euDataAct && this.euDataAct.authStopped && !this.tibberClient) {
-        this.setState("info.connection", false, true);
-      }
       return;
     }
     this.log.error("Login Failed");
-    this.log.error("Restart Adapter in 30min");
-    setTimeout(() => {
+    this.log.error(this.hasTibber ? "Retry login in 30min" : "Restart Adapter in 30min");
+    clearTimeout(this.classicRetry);
+    this.classicRetry = setTimeout(() => {
       // A later refusal disabled the classic login; EU Data Act keeps running.
-      if (this.skodaClassicRefused) return;
+      if (this.stopping || this.skodaClassicRefused) return;
+      if (this.connectedSources.has("tibber")) {
+        this._startClassicLogin();
+        return;
+      }
       this.log.error("Restart adapter");
       this.restart();
     }, 30 * 60 * 1000);
@@ -6138,7 +6179,7 @@ class VwWeconnect extends utils.Adapter {
         this.log.error("Failed refresh token. Relogin in 10min");
         this.reloginTimeout = this.setTimeout(() => {
           if (this.skodaClassicRefused) return;
-          this.login().catch(() => this._handleLoginFailure());
+          this.login().then(() => this._setSourceConnected("classic", true)).catch(() => this._handleLoginFailure());
         }, 10 * 60 * 1000);
         this.log.error(error);
       });
@@ -7529,18 +7570,15 @@ class VwWeconnect extends utils.Adapter {
       log: this.log,
       onAuthStop: () => {
         clearInterval(this.euDataActInterval);
-        const euOnly = ["id", "audietron", "seat", "seatcupra"].includes(this.config.type) ||
-          (this.config.type === "skodae" && this.skodaClassicRefused);
-        if (!this.vwIdClassic && !this.tibberClient && euOnly) {
-          this.setState("info.connection", false, true);
-        }
+        this._setSourceConnected("eu", false);
         this.log.warn("EU Data Act session renewal failed. Polling paused until adapter restart.");
       },
     });
     await client.login();
+    if (this.stopping) return;
     this.euDataAct = client;
     this.log.info("EU Data Act portal connected");
-    this.setState("info.connection", true, true);
+    this._setSourceConnected("eu", true);
     this.extendObject("refresh", {
       type: "state",
       common: {
@@ -7553,7 +7591,7 @@ class VwWeconnect extends utils.Adapter {
     });
 
     await this.discoverEuDataActVehicles();
-    if (client.authStopped) return;
+    if (this.stopping || client.authStopped) return;
 
     if (!this.euVinArray.length) {
       this.log.warn(
@@ -7988,21 +8026,25 @@ class VwWeconnect extends utils.Adapter {
         // the value as the bare code.
         const parsed = new URL(raw);
         const fromQuery = parsed.searchParams.get("code");
-        if (fromQuery) code = fromQuery;
+        // Do not submit a whole authorize link or OAuth error page as a code.
+        code = fromQuery || "";
       } catch {
         // not a URL — use the value as-is
       }
+    }
+    if (raw && !code) {
+      this.log.warn("Tibber: the callback URL has no code. Paste the redirect URL after authorization.");
     }
     if (code) {
       this.log.info("Tibber: exchanging authorize code for refresh token");
       let tokens;
       try {
-        tokens = await tibber.exchangeCode(this.config.tibberClientId, this.config.tibberClientSecret, code);
+        tokens = await tibber.exchangeCode(this.config.tibberClientId.trim(), this.config.tibberClientSecret.trim(), code);
       } catch (err) {
         throw new Error(`Tibber code exchange failed: ${err.message || err}`, { cause: err });
       }
       if (!tokens.refresh_token) {
-        throw new Error(`Tibber code exchange returned no refresh_token: ${JSON.stringify(tokens)}`);
+        throw new Error("Tibber code exchange returned no refresh_token");
       }
       refreshToken = tokens.refresh_token;
       await this._writeTibberRefreshToken(refreshToken);
@@ -8031,71 +8073,64 @@ class VwWeconnect extends utils.Adapter {
       return;
     }
 
+    if (this.stopping) return;
     this.tibberClient = new tibber.TibberClient({
-      clientId: this.config.tibberClientId,
-      clientSecret: this.config.tibberClientSecret,
+      clientId: this.config.tibberClientId.trim(),
+      clientSecret: this.config.tibberClientSecret.trim(),
       refreshToken,
       onRefreshToken: (newRt) => this._writeTibberRefreshToken(newRt),
       log: this.log,
     });
 
-    // Pre-flight refresh + listVehicles so we either confirm the token
-    // works or fail fast with a clear log.
-    let vehicles;
-    try {
-      vehicles = await this.tibberClient.listVehicles();
-    } catch (err) {
-      throw new Error(`Tibber listVehicles failed: ${err.message || err}`, { cause: err });
-    }
-    // Discover devices once at startup. pollTibber re-uses this cache;
-    // newly linked vehicles only show up after an adapter restart.
-    this.tibberDevices = vehicles;
-    this.log.info(`Tibber: ${vehicles.length} device(s) on account`);
-    for (const v of vehicles) {
-      this.log.debug(
-        `Tibber: device id=${v.id} externalId=${v.externalId || v.external_id} ` +
-          `home=${v.homeId} info=${JSON.stringify(v.info || {})}`,
-      );
-    }
-
-    // Initial poll + arm timer. Default 5 min, configurable via
-    // config.tibberInterval. Tibber updates a few times per hour at most,
-    // anything below ~3 min is wasted bandwidth.
+    // Schedule after completion. Two overlapping polls could both try to
+    // rotate the same single-use refresh token on a slow connection.
     const minutes = Math.max(1, Number(this.config.tibberInterval) || 5);
-    if (this.tibberInterval) clearInterval(this.tibberInterval);
-    this.tibberInterval = setInterval(() => {
-      this.pollTibber().catch((err) => {
-        this.log.error(`Tibber poll failed: ${err.message || err}`);
-      });
-    }, minutes * 60 * 1000);
-
-    await this.pollTibber();
+    const tick = async () => {
+      if (this.stopping) return;
+      try {
+        this._setSourceConnected("tibber", await this.pollTibber());
+      } catch (err) {
+        this._setSourceConnected("tibber", false);
+        if (err.authRejected) {
+          this.log.warn("Tibber authorization rejected. Check the client credentials and authorize again in the adapter settings.");
+          return;
+        }
+        this.log.warn(`Tibber poll failed: ${err.message || err}`);
+      }
+      if (!this.stopping) this.tibberInterval = setTimeout(tick, minutes * 60 * 1000);
+    };
+    await tick();
   }
 
   /**
-   * Per-cycle: walk every device on the account, pull its full state, write
-   * normalised values under <vin>.statustibber.*. We use vinFromDevice() to
-   * key the channel so it lines up with the same VIN the EU Data Act flow
-   * uses if the user has both active.
+   * Cache successful discovery, but retry on the next tick if discovery
+   * failed or returned nothing. One available device is enough; a failed
+   * sibling must not mark the entire source offline.
    */
   async pollTibber() {
-    if (!this.tibberClient || !this.tibberDevices) return;
-    // Device discovery happens once at runTibber() startup. Adapter
-    // restart picks up newly linked vehicles. Avoids N+1 listHomes/
-    // listDevices per poll cycle.
+    if (!this.tibberDevices?.length) {
+      this.tibberDevices = await this.tibberClient.listVehicles();
+      this.log.info(`Tibber: ${this.tibberDevices.length} device(s) on account`);
+    }
+    let received = false;
     for (const dev of this.tibberDevices) {
+      if (this.stopping) return false;
       let detail;
       try {
         detail = await this.tibberClient.getDevice(dev.homeId, dev.id);
       } catch (err) {
+        if (err.authRejected) throw err;
         this.log.warn(`Tibber: getDevice(${dev.id}) failed: ${err.message || err}`);
         continue;
       }
-      detail.homeId = dev.homeId;
-      detail.homeName = dev.homeName;
-      const normalized = tibber.normalizeDevice(detail);
+      if (this.stopping) return false;
       const vin = tibber.vinFromDevice(dev) || dev.id;
       try {
+        detail.homeId = dev.homeId;
+        detail.homeName = dev.homeName;
+        const normalized = tibber.normalizeDevice(detail);
+        // Connectivity describes the API, not a local object write.
+        received = true;
         await this.json2iob.parse(vin + ".statustibber", normalized, {
           forceIndex: true,
           channelName: "Tibber Data API state",
@@ -8112,13 +8147,16 @@ class VwWeconnect extends utils.Adapter {
             `plug=${normalized.plugStatus} charging=${normalized.chargingStatus}`,
         );
       } catch (err) {
-        this.log.warn(`Tibber: state write failed for ${vin}: ${err.message || err}`);
+        this.log.warn(`Tibber: device update failed for ${vin}: ${err.message || err}`);
       }
     }
+    return received;
   }
 
   onUnload(callback) {
     try {
+      this.stopping = true;
+      clearTimeout(this.classicRetry);
       this.setState("info.connection", false, true);
       this.log.info("cleaned everything up...");
       clearInterval(this.refreshTokenInterval);
@@ -8127,7 +8165,7 @@ class VwWeconnect extends utils.Adapter {
       clearInterval(this.fupdateInterval);
       clearInterval(this.euDataActInterval);
       clearInterval(this.vwIdRefreshInterval);
-      clearInterval(this.tibberInterval);
+      clearTimeout(this.tibberInterval);
       clearTimeout(this.refreshTokenTimeout);
       clearTimeout(this.refreshTimeout);
       clearTimeout(this.restartTimeout);
